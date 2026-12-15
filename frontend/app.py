@@ -40,6 +40,7 @@ except ImportError:
 
 import requests
 from flask import Flask, render_template, abort
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from auth import auth_bp, login_required, current_user_role, current_user_name
 
@@ -47,6 +48,16 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger("monitoring-frontend")
 
 app = Flask(__name__)
+
+# Azure Container Apps terminates HTTPS at its own edge and forwards plain
+# HTTP internally, so Flask (and MSAL's redirect_uri it builds from the
+# request) would otherwise think every request is HTTP and generate an
+# http:// redirect URI - which Entra then rejects (AADSTS50011) because only
+# the https:// version is registered. Trusting the platform's own
+# X-Forwarded-Proto/Host headers fixes that. x_for=0 since there's no extra
+# hop to account for beyond the platform's own edge.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1, x_for=0, x_port=1)
+
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 if not app.secret_key:
     # Sessions (and so login) can't work without this - fail loudly rather
