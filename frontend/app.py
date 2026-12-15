@@ -39,7 +39,7 @@ except ImportError:
     pass
 
 import requests
-from flask import Flask, render_template, abort
+from flask import Flask, render_template, abort, request, jsonify
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from auth import auth_bp, login_required, current_user_role, current_user_name
@@ -128,6 +128,21 @@ def api_get(path, params=None):
         return None, str(exc)
 
 
+def api_post(path, json_body):
+    headers = {"X-API-Key": API_KEY} if API_KEY else {}
+    try:
+        resp = requests.post(
+            f"{API_BASE_URL}{path}",
+            headers=headers,
+            json=json_body,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        return resp.json(), resp.status_code
+    except requests.RequestException as exc:
+        logger.error("API POST to %s failed: %s", path, exc)
+        return {"error": str(exc)}, 502
+
+
 def get_health():
     body, err = api_get("/health")
     if err:
@@ -200,6 +215,40 @@ def host_detail(hostname):
         user_name=current_user_name(),
         metrics_shown=METRICS_SHOWN,
     )
+
+
+@app.route("/ingest/metrics", methods=["POST"])
+def ingest_metrics():
+    """Machine-to-machine ingest endpoint for automated collector scripts
+    (e.g. the MON01 Python agent, see agents/mon01_agent.py - Task 5).
+
+    The backend API runs with --ingress internal (Task 4): it is never
+    exposed to the public internet, only reachable from inside the
+    Container Apps environment's own VNet. A script running outside Azure
+    (MON01, in the GNS3 lab) has no path to call it directly unless a
+    Site-to-Site VPN into that VNet is up and routing correctly.
+
+    Human users authenticate interactively via Entra ID (see
+    auth.login_required on the dashboard/host_detail routes above) - that
+    flow needs a real browser and can't be driven by an unattended script.
+    So this one route, on the already-public frontend, accepts the same
+    shared API key the frontend itself already uses to call the backend,
+    and simply forwards the request on to the real internal API over the
+    Container Apps environment's internal networking. The backend is still
+    never exposed directly to the internet; this is the one deliberate,
+    narrow, key-authenticated bridge for machine clients. Documented here
+    and in the Security Report (Task 6) as a conscious ZTA trade-off.
+    """
+    supplied = request.headers.get("X-API-Key")
+    if not API_KEY or not supplied or supplied != API_KEY:
+        return jsonify({"error": "unauthorized"}), 401
+
+    body = request.get_json(silent=True)
+    if not body:
+        return jsonify({"error": "request body must be JSON"}), 400
+
+    result, status = api_post("/metrics", body)
+    return jsonify(result), status
 
 
 @app.errorhandler(404)
