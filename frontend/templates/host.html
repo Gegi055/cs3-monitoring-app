@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ hostname }}{% endblock %}
+{% block content %}
+  <p><a class="row-link" href="{{ url_for('dashboard') }}">&larr; back to dashboard</a></p>
+  <h2>{{ hostname }} <span class="role-tag">signed in as: {{ role }}</span></h2>
+
+  {% for m in metrics_shown %}
+  <section>
+    <h3>{{ m }}</h3>
+    {% if history[m] %}
+    <table>
+      <tr><th>Recorded at (UTC)</th><th>Value</th></tr>
+      {% for reading in history[m] %}
+      <tr><td>{{ reading.recorded_at }}</td><td>{{ "%.1f"|format(reading.value) }}%</td></tr>
+      {% endfor %}
+    </table>
+    {% else %}
+      <p class="metric-missing">No {{ m }} readings recorded for this host yet.</p>
+    {% endif %}
+  </section>
+  {% endfor %}
+{% endblock %}

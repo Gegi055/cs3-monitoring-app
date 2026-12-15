@@ -1,0 +1,76 @@
+# CS3 Task 3 - Docker Compose (REQ-S2P3-03)
+#
+# Brings up all three pieces locally: a real local Postgres (seeded from the
+# reference schema.sql and a small demo dataset), this reference copy of the
+# API built from ./api, and the Task 1/2 frontend built from ./frontend.
+#
+# This is a local development/demo stack only. It does not touch the real
+# Azure SQL database or the real deployed backend image in ACR - those are
+# wired together for real in Task 4's pipeline instead. Running this locally
+# is what lets the "API/database status: unreachable" banner actually turn
+# green on your own machine, without needing any Azure access to see it.
+#
+# Entra ID login still works against this stack exactly as it does when you
+# run the frontend on its own: the app registration's redirect URI is
+# http://localhost:5050/getAToken, and the frontend container is published
+# on host port 5050 below, so nothing about the login flow changes.
+#
+# Usage:
+#   1. Copy .env.example (next to this file) to .env and fill in the four
+#      Entra ID values (same ones already in frontend/.env).
+#   2. docker compose up --build
+#   3. http://localhost:5050/
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: monitoring
+      POSTGRES_USER: monitoring_api
+      POSTGRES_PASSWORD: localdevpassword
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./api/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./api/seed_demo_data.sql:/docker-entrypoint-initdb.d/02_seed_demo_data.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U monitoring_api -d monitoring"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./api
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      API_KEY: localdevkey123
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: monitoring
+      DB_USER: monitoring_api
+      DB_PASSWORD: localdevpassword
+      DB_SSLMODE: disable
+    ports:
+      - "5000:8000"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - api
+    environment:
+      MONITORING_API_URL: http://api:8000/api/v1
+      MONITORING_API_KEY: localdevkey123
+      MONITORING_TIMEOUT: "5"
+      MONITORING_HISTORY_LIMIT: "20"
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID}
+      ENTRA_CLIENT_SECRET: ${ENTRA_CLIENT_SECRET}
+    ports:
+      - "5050:8000"
+
+volumes:
+  db-data:

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+  <div class="banner {{ health.status }}">
+    API/database status: {{ health.status }} (database: {{ health.database }})
+  </div>
+
+  <section>
+    <h2>Monitored hosts <span class="role-tag">signed in as: {{ role }}</span></h2>
+    {% if rows %}
+    <table>
+      <tr>
+        <th>Host</th>
+        {% for m in metrics_shown %}<th>{{ m }}</th>{% endfor %}
+      </tr>
+      {% for row in rows %}
+      <tr>
+        <td><a class="row-link" href="{{ url_for('host_detail', hostname=row.hostname) }}">{{ row.hostname }}</a></td>
+        {% for m in metrics_shown %}
+          {% set reading = row.latest[m] %}
+          {% if reading %}
+            <td>{{ "%.1f"|format(reading.value) }}%</td>
+          {% else %}
+            <td class="metric-missing">no data</td>
+          {% endif %}
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}
+      <p>No hosts are registered with the monitoring API yet.</p>
+    {% endif %}
+  </section>
+{% endblock %}

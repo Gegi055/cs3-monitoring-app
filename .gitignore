@@ -1,0 +1,15 @@
+﻿# Environment secrets - never commit these
+.env
+frontend/.env
+api/.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# OS/editor cruft
+.vscode/
+Thumbs.db
+
+frontend/flask_session/
