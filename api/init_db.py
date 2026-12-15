@@ -80,10 +80,34 @@ def run_script(conn, filename):
     conn.commit()
 
 
+def log_existing_schema(conn):
+    """Diagnostic only: print whatever columns already exist for systems/metrics,
+    so a schema mismatch against a table that predates this script (e.g. created
+    by hand earlier in the case study) shows up clearly in the logs instead of
+    just as an opaque SQL error partway through schema.sql."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE
+            FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_NAME IN ('systems', 'metrics')
+            ORDER BY TABLE_NAME, ORDINAL_POSITION
+            """
+        )
+        rows = cur.fetchall()
+    if not rows:
+        print("[init_db] diagnostic: no 'systems' or 'metrics' table exists yet")
+    else:
+        print("[init_db] diagnostic: existing columns before schema.sql runs:")
+        for table_name, column_name, data_type in rows:
+            print(f"[init_db]   {table_name}.{column_name} ({data_type})")
+
+
 def main():
     ensure_database_exists()
     conn = connect_with_retry(DB_NAME)
     try:
+        log_existing_schema(conn)
         print("[init_db] applying schema.sql")
         run_script(conn, "schema.sql")
         if SEED_DEMO_DATA:
