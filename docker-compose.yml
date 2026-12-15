@@ -1,14 +1,19 @@
-# CS3 Task 3 - Docker Compose (REQ-S2P3-03)
+# CS3 Task 3/4 - Docker Compose (REQ-S2P3-03)
 #
-# Brings up all three pieces locally: a real local Postgres (seeded from the
-# reference schema.sql and a small demo dataset), this reference copy of the
-# API built from ./api, and the Task 1/2 frontend built from ./frontend.
+# Brings up all three pieces locally: a real local SQL Server container
+# (seeded from the reference schema.sql and a small demo dataset), this
+# reference copy of the API built from ./api, and the Task 1/2 frontend built
+# from ./frontend.
 #
-# This is a local development/demo stack only. It does not touch the real
-# Azure SQL database or the real deployed backend image in ACR - those are
-# wired together for real in Task 4's pipeline instead. Running this locally
-# is what lets the "API/database status: unreachable" banner actually turn
-# green on your own machine, without needing any Azure access to see it.
+# The local `db` service runs the same database engine as the real Azure SQL
+# Database (Task 4 target) — not Postgres — specifically so this Compose
+# stack exercises the same pyodbc/T-SQL code path as the real deployment,
+# rather than testing against a different engine locally than what actually
+# runs in Azure. It does not touch the real Azure SQL database or the real
+# deployed backend image in ACR - those are wired together for real in Task
+# 4's pipeline instead. Running this locally is what lets the "API/database
+# status: unreachable" banner actually turn green on your own machine,
+# without needing any Azure access to see it.
 #
 # Entra ID login still works against this stack exactly as it does when you
 # run the frontend on its own: the app registration's redirect URI is
@@ -23,22 +28,20 @@
 
 services:
   db:
-    image: postgres:16-alpine
+    image: mcr.microsoft.com/mssql/server:2022-latest
     environment:
-      POSTGRES_DB: monitoring
-      POSTGRES_USER: monitoring_api
-      POSTGRES_PASSWORD: localdevpassword
-    volumes:
-      - db-data:/var/lib/postgresql/data
-      - ./api/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - ./api/seed_demo_data.sql:/docker-entrypoint-initdb.d/02_seed_demo_data.sql:ro
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "LocalDevP@ss123!"
     ports:
-      - "5432:5432"
+      - "1433:1433"
+    volumes:
+      - db-data:/var/opt/mssql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U monitoring_api -d monitoring"]
-      interval: 5s
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\" -b -o /dev/null"]
+      interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 20s
 
   api:
     build: ./api
@@ -48,11 +51,12 @@ services:
     environment:
       API_KEY: localdevkey123
       DB_HOST: db
-      DB_PORT: "5432"
+      DB_PORT: "1433"
       DB_NAME: monitoring
-      DB_USER: monitoring_api
-      DB_PASSWORD: localdevpassword
-      DB_SSLMODE: disable
+      DB_USER: sa
+      DB_PASSWORD: "LocalDevP@ss123!"
+      DB_TRUST_SERVER_CERT: "yes"
+      SEED_DEMO_DATA: "true"
     ports:
       - "5000:8000"
 

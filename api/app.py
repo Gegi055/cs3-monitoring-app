@@ -9,14 +9,16 @@ Implements LLD Part 1, Sec. 3.3 exactly:
 
 Auth: static API key via the X-API-Key header (Sec. 3.3). The key itself is never
 hardcoded here — it's read from the API_KEY environment variable, which in the real
-deployment is an App Service setting backed by a Key Vault reference (Part 2, Sec. 6.2).
+deployment is a Container Apps secret (Part 2, Sec. 6.2).
 
-DB: Azure Database for PostgreSQL, Flexible Server (Part 1, Sec. 3.1). Connection
-details come from environment variables too — see .env.example in this folder.
+DB: Azure SQL Database (Task 4 real deployment target), reached over a private
+endpoint from the same VNet. Connection details come from environment variables —
+see .env.example in this folder. Uses pyodbc + the Microsoft ODBC Driver 18 for
+SQL Server (installed in the Dockerfile).
 
 This file intentionally has no Azure-specific code in it: it runs the same way
-locally, in a container, or deployed to App Service. Only the environment variables
-change between those.
+locally, in a container, or deployed to Container Apps. Only the environment
+variables (and, locally vs. Azure, the DB engine behind them) change.
 """
 
 import os
@@ -24,17 +26,14 @@ import logging
 from datetime import datetime, timezone
 
 from flask import Flask, request, jsonify
-import psycopg2
-import psycopg2.pool
-from psycopg2.extras import RealDictCursor
+import pyodbc
 
 try:
     # Local/dev convenience only — loads .env into os.environ for secure,
     # out-of-source credential handling (Task 4 / REQ-S2P2-06). In the real
-    # Azure deployment these same names are App Service settings, with
-    # API_KEY and DB_PASSWORD backed by Key Vault references (LLD Part 2,
-    # Sec. 6.2) — nothing below changes between the two, only where the
-    # values come from.
+    # Azure deployment these same names are Container Apps settings, with
+    # API_KEY and DB_PASSWORD backed by secrets (LLD Part 2, Sec. 6.2) —
+    # nothing below changes between the two, only where the values come from.
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
@@ -50,37 +49,45 @@ app = Flask(__name__)
 # ---------------------------------------------------------------------------
 API_KEY = os.environ.get("API_KEY")
 DB_HOST = os.environ.get("DB_HOST", "localhost")
-DB_PORT = os.environ.get("DB_PORT", "5432")
+DB_PORT = os.environ.get("DB_PORT", "1433")
 DB_NAME = os.environ.get("DB_NAME", "monitoring")
 DB_USER = os.environ.get("DB_USER")
 DB_PASSWORD = os.environ.get("DB_PASSWORD")
-DB_SSLMODE = os.environ.get("DB_SSLMODE", "require")  # Azure Flexible Server requires SSL by default
+# Azure SQL always requires an encrypted connection. TrustServerCertificate only
+# needs to be "yes" for the local Docker Compose SQL Server container, which
+# presents a self-signed certificate; the real Azure SQL Database has a proper
+# CA-issued certificate, so production leaves this at "no" (verify the cert).
+DB_TRUST_SERVER_CERT = os.environ.get("DB_TRUST_SERVER_CERT", "no")
 
 if not API_KEY:
     # Fail loudly at startup rather than silently accepting unauthenticated requests.
     logger.warning("API_KEY is not set — every authenticated request will be rejected.")
 
-_pool = None
 
-
-def get_pool():
-    """Lazily create a small connection pool (1-5 connections is plenty for this workload)."""
-    global _pool
-    if _pool is None:
-        _pool = psycopg2.pool.SimpleConnectionPool(
-            1, 5,
-            host=DB_HOST, port=DB_PORT, dbname=DB_NAME,
-            user=DB_USER, password=DB_PASSWORD, sslmode=DB_SSLMODE,
-        )
-    return _pool
+def _conn_str():
+    return (
+        "DRIVER={ODBC Driver 18 for SQL Server};"
+        f"SERVER={DB_HOST},{DB_PORT};"
+        f"DATABASE={DB_NAME};"
+        f"UID={DB_USER};PWD={DB_PASSWORD};"
+        f"Encrypt=yes;TrustServerCertificate={DB_TRUST_SERVER_CERT};"
+        "Connection Timeout=30;"
+    )
 
 
 def get_conn():
-    return get_pool().getconn()
+    # No connection pool: pyodbc has no built-in pooling like psycopg2.pool, and
+    # at this workload's traffic (a handful of hosts reporting a few metrics a
+    # minute) a plain connection per request is simple and fast enough. The ODBC
+    # driver manager still reuses the underlying TCP connection where it can.
+    return pyodbc.connect(_conn_str())
 
 
-def put_conn(conn):
-    get_pool().putconn(conn)
+def rows_to_dicts(cur):
+    """pyodbc rows aren't dict-subscriptable like psycopg2's RealDictCursor rows,
+    so convert using the cursor's own column order."""
+    columns = [col[0] for col in cur.description]
+    return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +120,7 @@ def health():
             with conn.cursor() as cur:
                 cur.execute("SELECT 1;")
         finally:
-            put_conn(conn)
+            conn.close()
     except Exception as exc:  # noqa: BLE001 — health check reports, never raises
         db_ok = False
         logger.error("health check DB connectivity failed: %s", exc)
@@ -132,11 +139,11 @@ def list_systems():
 
     conn = get_conn()
     try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with conn.cursor() as cur:
             cur.execute("SELECT hostname FROM systems ORDER BY hostname;")
-            rows = cur.fetchall()
+            rows = rows_to_dicts(cur)
     finally:
-        put_conn(conn)
+        conn.close()
 
     return jsonify({"count": len(rows), "systems": [r["hostname"] for r in rows]}), 200
 
@@ -174,6 +181,11 @@ def submit_metric():
     except ValueError:
         return jsonify({"error": "recorded_at must be ISO-8601, e.g. 2026-11-11T09:30:00Z"}), 400
 
+    # SQL Server's DATETIME2 has no timezone of its own (unlike Postgres's
+    # TIMESTAMPTZ), so we normalize to UTC and store a plain (naive) UTC value —
+    # every value in this column is always UTC by convention, enforced here.
+    recorded_at_utc_naive = recorded_at.astimezone(timezone.utc).replace(tzinfo=None)
+
     conn = get_conn()
     try:
         with conn.cursor() as cur:
@@ -188,22 +200,23 @@ def submit_metric():
             # value can never drift from reality.
             cur.execute(
                 """
-                INSERT INTO systems (hostname)
-                VALUES (%s)
-                ON CONFLICT (hostname) DO NOTHING
+                IF NOT EXISTS (SELECT 1 FROM systems WHERE hostname = ?)
+                BEGIN
+                    INSERT INTO systems (hostname) VALUES (?)
+                END
                 """,
-                (hostname,),
+                (hostname, hostname),
             )
-            cur.execute("SELECT id FROM systems WHERE hostname = %s", (hostname,))
+            cur.execute("SELECT id FROM systems WHERE hostname = ?", (hostname,))
             system_id = cur.fetchone()[0]
 
             cur.execute(
                 """
                 INSERT INTO metrics (system_id, metric_name, value, recorded_at)
-                VALUES (%s, %s, %s, %s)
-                RETURNING id
+                OUTPUT inserted.id
+                VALUES (?, ?, ?, ?)
                 """,
-                (system_id, metric_name, value, recorded_at),
+                (system_id, metric_name, value, recorded_at_utc_naive),
             )
             metric_id = cur.fetchone()[0]
         conn.commit()
@@ -212,7 +225,7 @@ def submit_metric():
         logger.error("failed to store metric: %s", exc)
         return jsonify({"error": "internal error storing metric"}), 500
     finally:
-        put_conn(conn)
+        conn.close()
 
     return jsonify({"status": "stored", "id": metric_id}), 201
 
@@ -232,36 +245,40 @@ def list_metrics():
     except ValueError:
         return jsonify({"error": "limit must be an integer"}), 400
 
+    # T-SQL has no LIMIT, so the row cap uses TOP (?) instead — it has to be the
+    # first placeholder in the query text since pyodbc binds "?" positionally.
     query = """
-        SELECT s.hostname, m.metric_name, m.value, m.recorded_at
+        SELECT TOP (?) s.hostname, m.metric_name, m.value, m.recorded_at
         FROM metrics m
         JOIN systems s ON s.id = m.system_id
         WHERE 1 = 1
     """
-    params = []
+    params = [limit]
     if host:
-        query += " AND s.hostname = %s"
+        query += " AND s.hostname = ?"
         params.append(host)
     if metric_name:
-        query += " AND m.metric_name = %s"
+        query += " AND m.metric_name = ?"
         params.append(metric_name)
-    query += " ORDER BY m.recorded_at DESC LIMIT %s"
-    params.append(limit)
+    query += " ORDER BY m.recorded_at DESC"
 
     conn = get_conn()
     try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with conn.cursor() as cur:
             cur.execute(query, params)
-            rows = cur.fetchall()
+            rows = rows_to_dicts(cur)
     finally:
-        put_conn(conn)
+        conn.close()
 
     results = [
         {
             "hostname": r["hostname"],
             "metric": r["metric_name"],
             "value": r["value"],
-            "recorded_at": r["recorded_at"].astimezone(timezone.utc).isoformat(),
+            # recorded_at comes back as a naive datetime (DATETIME2 has no tz of
+            # its own); every value in this column is UTC by convention (see the
+            # write path above), so attach it rather than converting.
+            "recorded_at": r["recorded_at"].replace(tzinfo=timezone.utc).isoformat(),
         }
         for r in rows
     ]
@@ -269,7 +286,6 @@ def list_metrics():
 
 
 if __name__ == "__main__":
-    # Local/dev entry point only. In Azure this runs under Gunicorn via App Service's
-    # built-in Python runtime (startup command in the Bicep/App Service config), not
-    # via `python app.py` — this block never executes there.
+    # Local/dev entry point only. In the container this runs under Gunicorn
+    # (entrypoint.sh), not via `python app.py` — this block never executes there.
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
