@@ -1,17 +1,4 @@
-# CS3 Task 1 + Task 2 + Task 3 + Task 4 — Monitoring Web Frontend, Entra ID Auth, Containerization, CI/CD + Azure Deployment
 
-Implements REQ-S2P3-01 (frontend) and REQ-S2P3-02 (Entra ID auth). Builds
-directly on the CS2-IN-NCB monitoring API, no new data store, no write path
-added. Note: the real CS2-IN-NCB database turned out to be Azure SQL, not
-Postgres as an earlier offline draft assumed. `api/app.py` and `api/schema.sql`
-have been rewritten for Task 4 to actually target Azure SQL Database
-(`pyodbc` + the Microsoft ODBC Driver 18, T-SQL instead of Postgres syntax),
-matching what's really provisioned rather than the earlier draft's
-assumption. The real backend is built and pushed to ACR automatically by the
-GitHub Actions workflow below, then deployed to Azure Container Apps
-alongside the frontend.
-
-## What's in here
 
 - `frontend/app.py` — the Flask frontend. Reads from the monitoring API
   server-side (the API key never reaches the browser) and renders a
