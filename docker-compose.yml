@@ -1,30 +1,3 @@
-# CS3 Task 3/4 - Docker Compose (REQ-S2P3-03)
-#
-# Brings up all three pieces locally: a real local SQL Server container
-# (seeded from the reference schema.sql and a small demo dataset), this
-# reference copy of the API built from ./api, and the Task 1/2 frontend built
-# from ./frontend.
-#
-# The local `db` service runs the same database engine as the real Azure SQL
-# Database (Task 4 target) — not Postgres — specifically so this Compose
-# stack exercises the same pyodbc/T-SQL code path as the real deployment,
-# rather than testing against a different engine locally than what actually
-# runs in Azure. It does not touch the real Azure SQL database or the real
-# deployed backend image in ACR - those are wired together for real in Task
-# 4's pipeline instead. Running this locally is what lets the "API/database
-# status: unreachable" banner actually turn green on your own machine,
-# without needing any Azure access to see it.
-#
-# Entra ID login still works against this stack exactly as it does when you
-# run the frontend on its own: the app registration's redirect URI is
-# http://localhost:5050/getAToken, and the frontend container is published
-# on host port 5050 below, so nothing about the login flow changes.
-#
-# Usage:
-#   1. Copy .env.example (next to this file) to .env and fill in the four
-#      Entra ID values (same ones already in frontend/.env).
-#   2. docker compose up --build
-#   3. http://localhost:5050/
 
 services:
   db:
